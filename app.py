@@ -2,11 +2,22 @@ import io, contextlib, re, builtins, os
 import requests
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from supabase import create_client
 
 app = Flask(__name__)
 CORS(app)
 
 PAGESPEED_API_KEY = os.environ.get("PAGESPEED_API_KEY", "")
+SUPABASE_URL = "https://oclnhhupmgiupefdtNPF.supabase.co"
+SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
+
+supa = None
+try:
+    if SUPABASE_SERVICE_KEY:
+        supa = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+except Exception as e:
+    print("Supabase init failed:", e)
+
 
 def run_engine(url):
     buf = io.StringIO()
@@ -25,6 +36,7 @@ def run_engine(url):
     except Exception as e:
         return None, str(e)
     return buf.getvalue(), None
+
 
 def run_pagespeed(url, strategy="mobile"):
     if not PAGESPEED_API_KEY:
@@ -51,6 +63,45 @@ def run_pagespeed(url, strategy="mobile"):
     except Exception as e:
         return {"error": str(e)}
 
+
+def get_user_from_token(token):
+    if not supa or not token:
+        return None
+    try:
+        res = supa.auth.get_user(token)
+        if res and res.user:
+            return res.user
+    except Exception as e:
+        print("Token verify error:", e)
+    return None
+
+
+def get_usage(user_id):
+    try:
+        res = supa.table("usage_limits").select("*").eq("user_id", user_id).single().execute()
+        return res.data
+    except Exception:
+        return None
+
+
+def create_usage(user_id):
+    try:
+        res = supa.table("usage_limits").insert({"user_id": user_id}).execute()
+        return res.data
+    except Exception as e:
+        print("Create usage error:", e)
+        return None
+
+
+def update_usage(user_id, payload):
+    try:
+        supa.table("usage_limits").update(payload).eq("user_id", user_id).execute()
+        return True
+    except Exception as e:
+        print("Update usage error:", e)
+        return False
+
+
 @app.route("/scan", methods=["GET"])
 def scan_endpoint():
     url = request.args.get("url", "").strip()
@@ -58,6 +109,29 @@ def scan_endpoint():
         return jsonify({"error": "URL required"}), 400
     if not url.startswith("http"):
         url = "https://" + url
+
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.replace("Bearer ", "").strip() if auth_header else ""
+    user = get_user_from_token(token) if token else None
+
+    if user:
+        usage = get_usage(user.id)
+        if usage is None:
+            create_usage(user.id)
+            usage = get_usage(user.id) or {"free_scan_used": False, "paid_scans_limit": 0, "paid_scans_used": 0}
+
+        if not usage.get("free_scan_used"):
+            update_usage(user.id, {"free_scan_used": True})
+        else:
+            limit = usage.get("paid_scans_limit", 0) or 0
+            used = usage.get("paid_scans_used", 0) or 0
+            if used < limit:
+                update_usage(user.id, {"paid_scans_used": used + 1})
+            else:
+                return jsonify({
+                    "error": "Free scan used. Upgrade to Starter ($59) for 10 scans/month.",
+                    "limit_reached": True
+                }), 403
 
     output, err = run_engine(url)
     if err:
@@ -80,9 +154,11 @@ def scan_endpoint():
         "demo": False
     })
 
+
 @app.route("/")
 def home():
     return "LeakFix AI Backend is running. Use /scan?url=https://example.com"
+
 
 if __name__ == "__main__":
     app.run()
