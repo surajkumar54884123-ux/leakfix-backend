@@ -15,8 +15,11 @@ supa = None
 try:
     if SUPABASE_SERVICE_KEY:
         supa = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+        print("DEBUG: Supabase client initialized")
+    else:
+        print("DEBUG: SUPABASE_SERVICE_KEY is missing!")
 except Exception as e:
-    print("Supabase init failed:", e)
+    print("DEBUG: Supabase init failed:", e)
 
 
 def run_engine(url):
@@ -65,40 +68,50 @@ def run_pagespeed(url, strategy="mobile"):
 
 
 def get_user_from_token(token):
-    if not supa or not token:
+    print("DEBUG: token received?", bool(token))
+    if not supa:
+        print("DEBUG: supa is None!")
+        return None
+    if not token:
         return None
     try:
         res = supa.auth.get_user(token)
+        print("DEBUG: get_user result:", res)
         if res and res.user:
+            print("DEBUG: user found:", res.user.id)
             return res.user
     except Exception as e:
-        print("Token verify error:", e)
+        print("DEBUG: Token verify error:", e)
     return None
 
 
 def get_usage(user_id):
     try:
         res = supa.table("usage_limits").select("*").eq("user_id", user_id).single().execute()
+        print("DEBUG: get_usage result:", res.data)
         return res.data
-    except Exception:
+    except Exception as e:
+        print("DEBUG: get_usage error:", e)
         return None
 
 
 def create_usage(user_id):
     try:
         res = supa.table("usage_limits").insert({"user_id": user_id}).execute()
+        print("DEBUG: create_usage done:", res.data)
         return res.data
     except Exception as e:
-        print("Create usage error:", e)
+        print("DEBUG: Create usage error:", e)
         return None
 
 
 def update_usage(user_id, payload):
     try:
         supa.table("usage_limits").update(payload).eq("user_id", user_id).execute()
+        print("DEBUG: update_usage done:", payload)
         return True
     except Exception as e:
-        print("Update usage error:", e)
+        print("DEBUG: Update usage error:", e)
         return False
 
 
@@ -111,8 +124,10 @@ def scan_endpoint():
         url = "https://" + url
 
     auth_header = request.headers.get("Authorization", "")
+    print("DEBUG: auth_header present?", bool(auth_header))
     token = auth_header.replace("Bearer ", "").strip() if auth_header else ""
     user = get_user_from_token(token) if token else None
+    print("DEBUG: user =", user.id if user else None)
 
     if user:
         usage = get_usage(user.id)
@@ -128,6 +143,7 @@ def scan_endpoint():
             if used < limit:
                 update_usage(user.id, {"paid_scans_used": used + 1})
             else:
+                print("DEBUG: Limit reached for user", user.id)
                 return jsonify({
                     "error": "Free scan used. Upgrade to Starter ($59) for 10 scans/month.",
                     "limit_reached": True
