@@ -67,38 +67,62 @@ def run_pagespeed(url, strategy="mobile"):
         return {"error": str(e)}
 
 
+def get_client_ip():
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr or "")
+    if ip and "," in ip:
+        ip = ip.split(",")[0].strip()
+    return ip or "unknown"
+
+
 def get_user_from_token(token):
-    print("DEBUG: token received?", bool(token))
-    if not supa:
-        print("DEBUG: supa is None!")
-        return None
-    if not token:
+    if not supa or not token:
         return None
     try:
         res = supa.auth.get_user(token)
-        print("DEBUG: get_user result:", res)
         if res and res.user:
-            print("DEBUG: user found:", res.user.id)
             return res.user
     except Exception as e:
         print("DEBUG: Token verify error:", e)
     return None
 
 
+def get_ip_usage(ip):
+    try:
+        res = supa.table("ip_usage").select("*").eq("ip", ip).single().execute()
+        return res.data
+    except Exception:
+        return None
+
+
+def create_ip_usage(ip):
+    try:
+        res = supa.table("ip_usage").insert({"ip": ip}).execute()
+        return res.data
+    except Exception as e:
+        print("DEBUG: Create ip_usage error:", e)
+        return None
+
+
+def update_ip_usage(ip, payload):
+    try:
+        supa.table("ip_usage").update(payload).eq("ip", ip).execute()
+        return True
+    except Exception as e:
+        print("DEBUG: Update ip_usage error:", e)
+        return False
+
+
 def get_usage(user_id):
     try:
         res = supa.table("usage_limits").select("*").eq("user_id", user_id).single().execute()
-        print("DEBUG: get_usage result:", res.data)
         return res.data
-    except Exception as e:
-        print("DEBUG: get_usage error:", e)
+    except Exception:
         return None
 
 
 def create_usage(user_id):
     try:
         res = supa.table("usage_limits").insert({"user_id": user_id}).execute()
-        print("DEBUG: create_usage done:", res.data)
         return res.data
     except Exception as e:
         print("DEBUG: Create usage error:", e)
@@ -108,7 +132,6 @@ def create_usage(user_id):
 def update_usage(user_id, payload):
     try:
         supa.table("usage_limits").update(payload).eq("user_id", user_id).execute()
-        print("DEBUG: update_usage done:", payload)
         return True
     except Exception as e:
         print("DEBUG: Update usage error:", e)
@@ -123,8 +146,10 @@ def scan_endpoint():
     if not url.startswith("http"):
         url = "https://" + url
 
+    ip = get_client_ip()
+    print("DEBUG: IP =", ip)
+
     auth_header = request.headers.get("Authorization", "")
-    print("DEBUG: auth_header present?", bool(auth_header))
     token = auth_header.replace("Bearer ", "").strip() if auth_header else ""
     user = get_user_from_token(token) if token else None
     print("DEBUG: user =", user.id if user else None)
@@ -134,7 +159,6 @@ def scan_endpoint():
         if usage is None:
             create_usage(user.id)
             usage = get_usage(user.id) or {"free_scan_used": False, "paid_scans_limit": 0, "paid_scans_used": 0}
-
         if not usage.get("free_scan_used"):
             update_usage(user.id, {"free_scan_used": True})
         else:
@@ -143,11 +167,23 @@ def scan_endpoint():
             if used < limit:
                 update_usage(user.id, {"paid_scans_used": used + 1})
             else:
-                print("DEBUG: Limit reached for user", user.id)
                 return jsonify({
                     "error": "Free scan used. Upgrade to Starter ($59) for 10 scans/month.",
-                    "limit_reached": True
+                    "limit_reached": True,
+                    "needs_upgrade": True
                 }), 403
+    else:
+        ipu = get_ip_usage(ip)
+        if ipu is None:
+            create_ip_usage(ip)
+            ipu = get_ip_usage(ip) or {"free_scan_used": False}
+        if ipu.get("free_scan_used"):
+            return jsonify({
+                "error": "Free scan used. Please Sign In to continue.",
+                "limit_reached": True,
+                "needs_login": True
+            }), 403
+        update_ip_usage(ip, {"free_scan_used": True})
 
     output, err = run_engine(url)
     if err:
